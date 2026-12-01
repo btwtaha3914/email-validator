@@ -154,7 +154,7 @@ def yn(v):
 
 
 # ------------------------------------------------------------------ main check
-def check_email(email, use_smtp=True):
+def _check_email(email, use_smtp=True):
     email = str(email).strip()
     r = new_result(email)
 
@@ -209,10 +209,16 @@ def check_email(email, use_smtp=True):
     # 5) mailbox check via SMTP (needs outgoing port 25)
     if port25_open():
         return smtp_check(r, address, domain, mx)
-    r.update(status="Unknown", result="Unknown", method="DNS only",
-             detail="Syntax and domain OK, but the mailbox could not be checked: your internet "
-                    "provider blocks outgoing port 25. Run this script from a network/server where "
-                    "port 25 is open (e.g. a VPS).")
+    r.update(status="Unverified", result="Unknown", method="DNS only", mailbox_exists="Not checked",
+             detail="Syntax and domain are fine. Mailbox not checked: outgoing port 25 is blocked here.")
+    return r
+
+
+def check_email(email, use_smtp=True):
+    r = _check_email(email, use_smtp)
+    if r["typo_suggestion"] and r["status"] != "Invalid":
+        r["detail"] = f"Possible typo - did you mean {r['typo_suggestion']}? " + r["detail"]
+        r["status"], r["result"] = "Risky", "Risky"
     return r
 
 
@@ -298,10 +304,10 @@ def check_file(path, column, use_smtp):
     if not os.path.isfile(path):
         print(f"File not found: {path}")
         return
-    df = pd.read_csv(path) if path.lower().endswith(".csv") else pd.read_excel(path)
+    with open(path, "rb") as f:
+        df = load_table(f.read(), path)
     if not column or column not in df.columns:
-        column = next((c for c in df.columns if str(c).strip().lower() in ("email", "emails", "e-mail", "mail")),
-                      df.columns[0])
+        column = guess_column(df)
     emails = df[column].dropna().astype(str).tolist()
     print(f"Checking {len(emails)} emails from column '{column}' ... (this can take a while)")
     results = pd.DataFrame(run_list(emails, use_smtp))
@@ -369,9 +375,24 @@ PORT25 = {"open": None}          # None = still testing
 AUTH = {"token": None}           # set by --password (HTTP Basic auth)
 
 
+def load_table(data, name):
+    """Read csv/xlsx bytes. Works with or without a header row (first email is never lost)."""
+    is_csv = name.lower().endswith(".csv")
+    read = (lambda **kw: pd.read_csv(io.BytesIO(data), **kw)) if is_csv else \
+           (lambda **kw: pd.read_excel(io.BytesIO(data), **kw))
+    df = read()
+    if any("@" in str(c) for c in df.columns):          # header row is actually an email -> no header
+        df = read(header=None)
+        df.columns = [f"Column {i + 1}" for i in range(len(df.columns))]
+    return df
+
+
 def guess_column(df):
-    return next((c for c in df.columns if str(c).strip().lower() in ("email", "emails", "e-mail", "mail")),
-                df.columns[0])
+    for c in df.columns:
+        if str(c).strip().lower() in ("email", "emails", "e-mail", "mail", "email address"):
+            return c
+    best = max(df.columns, key=lambda c: df[c].astype(str).str.contains("@").sum())
+    return best if df[best].astype(str).str.contains("@").sum() else df.columns[0]
 
 
 def start_job(emails, use_smtp):
@@ -480,8 +501,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"job": jid, "total": JOBS[jid]["total"]})
             elif path == "/api/upload":
                 name = self.headers.get("X-Filename", "").lower()
-                raw = io.BytesIO(self.read_body())
-                df = pd.read_csv(raw) if name.endswith(".csv") else pd.read_excel(raw)
+                df = load_table(self.read_body(), name)
                 data = {str(c): df[c].dropna().astype(str).tolist()[:20000] for c in df.columns}
                 self.send_json({"columns": [str(c) for c in df.columns], "guess": str(guess_column(df)),
                                 "data": data})
