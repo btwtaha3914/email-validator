@@ -19,6 +19,7 @@ Run:
 No API is used. Mailbox checking needs outgoing port 25 (see note printed by the script).
 """
 import argparse
+import base64
 import difflib
 import io
 import json
@@ -365,6 +366,7 @@ def interactive():
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 JOBS = {}
 PORT25 = {"open": None}          # None = still testing
+AUTH = {"token": None}           # set by --password (HTTP Basic auth)
 
 
 def guess_column(df):
@@ -401,6 +403,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def authorized(self):
+        if not AUTH["token"]:
+            return True
+        if self.headers.get("Authorization", "") == "Basic " + AUTH["token"]:
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Email Checker"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def send_json(self, obj, code=200):
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -413,6 +426,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
     def do_GET(self):
+        if not self.authorized():
+            return
         url = urlparse(self.path)
         parts = url.path.strip("/").split("/")
         if url.path in ("/", "/index.html"):
@@ -452,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
+        if not self.authorized():
+            return
         path = urlparse(self.path).path
         try:
             if path == "/api/check":
@@ -474,11 +491,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": f"{type(e).__name__}: {e}"}, 400)
 
 
-def run_web(port=8000):
+def lan_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))       # no data is sent; just finds the active network adapter
+            return sock.getsockname()[0]
+    except OSError:
+        return "YOUR-PC-IP"
+
+
+def run_web(port=8000, host="127.0.0.1", password=""):
+    if password:
+        AUTH["token"] = base64.b64encode(f"user:{password}".encode()).decode()
     server = None
     for p in range(port, port + 20):
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", p), Handler)
+            server = ThreadingHTTPServer((host, p), Handler)
             break
         except OSError:
             continue
@@ -486,9 +514,16 @@ def run_web(port=8000):
         print("Could not open a local port.")
         return
     threading.Thread(target=lambda: PORT25.update(open=port25_open()), daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_address[1]}"
-    print(f"Email Checker is running at {url}\nPress Ctrl+C to stop.")
-    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    p = server.server_address[1]
+    print(f"Email Checker is running.\n  On this computer : http://127.0.0.1:{p}")
+    if host == "0.0.0.0":
+        print(f"  On your network  : http://{lan_ip()}:{p}   (friends on the same Wi-Fi/LAN)")
+        if password:
+            print("  Login            : username 'user' + the password you set")
+        else:
+            print("  WARNING: no password set - anyone who can reach this address can use it (use --password)")
+    print("Press Ctrl+C to stop.")
+    threading.Timer(0.8, lambda: webbrowser.open(f"http://127.0.0.1:{p}")).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -501,11 +536,14 @@ def main():
     ap.add_argument("--column", help="column name holding emails")
     ap.add_argument("--no-smtp", action="store_true", help="skip mailbox check (syntax + MX only)")
     ap.add_argument("--cli", action="store_true", help="use the terminal menu instead of the web page")
-    ap.add_argument("--port", type=int, default=8000, help="local port for the web page (default 8000)")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)), help="port for the web page (default 8000)")
+    ap.add_argument("--share", action="store_true", help="let other devices open the page (listens on all interfaces)")
+    ap.add_argument("--password", default=os.environ.get("APP_PASSWORD", ""), help="require this password (username: user) to open the page")
     args = ap.parse_args()
 
     if not args.target:
-        interactive() if args.cli else run_web(args.port)
+        hosted = bool(os.environ.get("PORT"))        # hosting platforms (Render etc.) set PORT: listen publicly
+        interactive() if args.cli else run_web(args.port, "0.0.0.0" if (args.share or hosted) else "127.0.0.1", args.password)
         return
     use_smtp = not args.no_smtp
     if args.target.lower().endswith((".xlsx", ".xls", ".csv")):
