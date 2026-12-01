@@ -274,7 +274,7 @@ function report(r){
 function renderStats(){
   const c = {all: results.length, valid:0, invalid:0, risky:0, unknown:0};
   results.forEach(r => c[group(r.status)]++);
-  const defs = [["all","Total","all"],["valid","Valid","valid"],["invalid","Invalid","invalid"],["risky","Risky","risky"],["unknown","Unknown","unknown"]];
+  const defs = [["all","Total","all"],["valid","Valid","valid"],["invalid","Invalid","invalid"],["risky","Risky","risky"],["unknown","Unverified / unknown","unknown"]];
   $("#stats").innerHTML = defs.map(([k,l,cls]) =>
     `<div class="stat ${cls} ${filter === k ? "active" : ""}" data-f="${k}"><b>${c[k]}</b><span>${l}</span></div>`).join("");
   document.querySelectorAll(".stat").forEach(s => s.onclick = () => { filter = s.dataset.f; render(); });
@@ -293,7 +293,7 @@ function render(){
     (!q || (r.email + " " + r.detail + " " + r.status).toLowerCase().includes(q)));
   $("#tbody").innerHTML = rows.length ? rows.map(([r, i]) => `
     <tr class="item" data-i="${i}">
-      <td class="email">${esc(r.email)}</td><td>${badge(r)}</td><td>${esc(r.mailbox_exists || "-")}</td>
+      <td class="email">${esc(r.email)}</td><td>${badge(r)}</td><td>${esc(r.mailbox_exists || (group(r.status) === "invalid" ? "No" : "Not checked"))}</td>
       <td>${flags(r)}</td><td>${esc(r.method)}</td><td class="detail-cell">${esc(r.detail)}</td>
     </tr>` + (expanded.has(i) ? `<tr><td colspan="6">${report(r)}</td></tr>` : "")).join("")
     : `<tr><td colspan="6" class="empty">No results to show.</td></tr>`;
